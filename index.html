@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conversor Cartográfico & Análise Espacial</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.8.0/proj4.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f7f6; margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+        h1 { text-align: center; color: #2c3e50; margin-bottom: 30px; }
+        label { font-weight: bold; display: block; margin-top: 15px; margin-bottom: 5px; color: #34495e; }
+        select, input, textarea { width: 100%; padding: 10px; border: 1px solid #bdc3c7; border-radius: 4px; box-sizing: border-box; font-size: 14px; }
+        textarea { resize: vertical; height: 100px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        button { background-color: #27ae60; color: white; border: none; padding: 12px 20px; font-size: 16px; border-radius: 4px; cursor: pointer; width: 100%; margin-top: 20px; font-weight: bold; transition: background 0.3s; }
+        button:hover { background-color: #219653; }
+        .btn-download { background-color: #2980b9; margin-top: 10px; display: none; }
+        .btn-download:hover { background-color: #2471a3; }
+        #resultado { margin-top: 25px; padding: 15px; background: #eef2f3; border-left: 5px solid #2980b9; border-radius: 4px; display: none; max-height: 400px; overflow-y: auto; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; background: white; }
+        th, td { border: 1px solid #ddd; padding: 10px; text-align: left; font-size: 13px; }
+        th { background-color: #34495e; color: white; }
+        .observacao { font-size: 12px; color: #7f8c8d; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Conversor de Coordenadas e Cruzamento de Dados</h1>
+    
+    <div class="grid">
+        <div>
+            <label for="srcEntrada">SRC de Entrada:</label>
+            <select id="srcEntrada">
+                <option value="4326_dms">WGS 84 (EPSG:4326) - Grau, Min, Seg (Ex: 25 30 12.5 S)</option>
+                <option value="4326_dec" selected>WGS 84 (EPSG:4326) - Grau Decimal (Ex: -25.5034)</option>
+                <option value="4674_dms">SIRGAS 2000 (EPSG:4674) - Grau, Min, Seg</option>
+                <option value="4674_dec">SIRGAS 2000 (EPSG:4674) - Grau Decimal</option>
+                <option value="31982">SIRGAS 2000 / UTM 22S (EPSG:31982)</option>
+            </select>
+        </div>
+        <div>
+            <label for="srcSaida">SRC de Saída:</label>
+            <select id="srcSaida">
+                <option value="4326_dms">WGS 84 (EPSG:4326) - Grau, Min, Seg</option>
+                <option value="4326_dec">WGS 84 (EPSG:4326) - Grau Decimal</option>
+                <option value="4674_dms">SIRGAS 2000 (EPSG:4674) - Grau, Min, Seg</option>
+                <option value="4674_dec">SIRGAS 2000 (EPSG:4674) - Grau Decimal</option>
+                <option value="31982" selected>SIRGAS 2000 / UTM 22S (EPSG:31982)</option>
+            </select>
+        </div>
+    </div>
+
+    <label for="coordenadas">Inserir Coordenadas (Latitude/Y , Longitude/X):</label>
+    <textarea id="coordenadas" placeholder="Exemplo Individual: -25.4284, -49.2733&#10;Exemplo em Lote (Separado por ;):&#10;-25.4284, -49.2733; -25.4312, -49.2801; -25.4400, -49.2600"></textarea>
+    <div class="observacao">Para formato DMS, separe os valores por espaço. Use S ou W para valores negativos. Ex: 25 25 42.2 S, 49 16 23.8 W</div>
+
+    <button onclick="processarCoordenadas()">Converter e Localizar</button>
+    <button class="btn-download" id="btnDownload" onclick="baixarCSV()">Baixar Resultados em CSV</button>
+
+    <div id="resultado"></div>
+</div>
+
+<script>
+    // Definição dos parâmetros Proj4 para os SRCs (EPSG)
+    proj4.defs("EPSG:4326", "+proj=longlat +datum=WGS84 +no_defs");
+    proj4.defs("EPSG:4674", "+proj=longlat +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +no_defs");
+    proj4.defs("EPSG:31982", "+proj=utm +zone=22 +south +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs");
+
+    let geojsonData = null;
+    let dadosResultantesCSV = [];
+
+    // Carrega automaticamente o arquivo GeoJSON que estará na mesma pasta do GitHub
+    fetch('poligonos_mun_conex.geojson')
+        .then(response => response.json())
+        .then(data => { geojsonData = data; console.log("Camada GeoJSON carregada com sucesso."); })
+        .catch(err => console.error("Erro ao carregar o GeoJSON. Certifique-se de que o arquivo está no repositório.", err));
+
+    // Função auxiliar para converter DMS para Grau Decimal
+    function dmsParaDecimal(dmsStr) {
+        if (!dmsStr) return 0;
+        let limpo = dmsStr.trim().toUpperCase();
+        let partes = limpo.split(/[\s°'"]+/);
+        let graus = parseFloat(partes[0]) || 0;
+        let minutos = parseFloat(partes[1]) || 0;
+        let segundos = parseFloat(partes[2]) || 0;
+        let direcao = partes[partes.length - 1];
+
+        let decimal = graus + (minutos / 60) + (segundos / 3600);
+        if (direcao === 'S' || direcao === 'W' || limpo.includes('-')) {
+            decimal = -Math.abs(decimal);
+        }
+        return decimal;
+    }
+
+    // Função auxiliar para converter Grau Decimal para DMS
+    function decimalParaDMS(val, tipo) {
+        let absoluto = Math.abs(val);
+        let graus = Math.floor(absoluto);
+        let minutosFracao = (absoluto - graus) * 60;
+        let minutos = Math.floor(minutosFracao);
+        let segundos = ((minutosFracao - minutos) * 60).toFixed(2);
+
+        let direcao = "";
+        if (tipo === 'lat') direcao = val >= 0 ? "N" : "S";
+        if (tipo === 'lon') direcao = val >= 0 ? "E" : "W";
+
+        return `${graus}° ${minutos}' ${segundos}" ${direcao}`;
+    }
+
+    function processarCoordenadas() {
+        const txtInput = document.getElementById("coordenadas").value;
+        const srcEntrada = document.getElementById("srcEntrada").value;
+        const srcSaida = document.getElementById("srcSaida").value;
+        const divResultado = document.getElementById("resultado");
+        const btnDownload = document.getElementById("btnDownload");
+
+        if (!txtInput.trim()) { alert("Por favor, insira ao menos uma coordenada."); return; }
+
+        // Divide os inputs por ponto e vírgula (;) para processamento em lote
+        let listaPontos = txtInput.split(";");
+        dadosResultantesCSV = [];
+
+        let htmlTabela = `<h3>Resultados:</h3><table><tr>
+            <th>Item</th><th>Lat/Y Origem</th><th>Lon/X Origem</th>
+            <th>Lat/Y Destino</th><th>Lon/X Destino</th>
+            <th>Município</th><th>KM</th><th>Nº Conexões</th>
+        </tr>`;
+
+        listaPontos.forEach((pontoStr, index) => {
+            if (!pontoStr.trim()) return;
+            let partes = pontoStr.split(",");
+            if (partes.length < 2) return;
+
+            let latRaw = partes[0].trim();
+            let lonRaw = partes[1].trim();
+
+            let x_origem, y_origem; // Sempre guardará Decimal em Long/Lat ou Metros em UTM para o Proj4
+
+            // 1. Tratamento da Entrada
+            if (srcEntrada.includes("dms")) {
+                y_origem = dmsParaDecimal(latRaw); // Latitude
+                x_origem = dmsParaDecimal(lonRaw); // Longitude
+            } else {
+                y_origem = parseFloat(latRaw);
+                x_origem = parseFloat(lonRaw);
+            }
+
+            let epsgEntradaAbreviado = srcEntrada.split("_")[0];
+            let epsgEntradaReal = epsgEntradaAbreviado === "31982" ? "EPSG:31982" : `EPSG:${epsgEntradaAbreviado}`;
+
+            // 2. Conversão para WGS84 Geográficas (Necessário para a busca espacial no Turf.js)
+            let coordWGS84 = proj4(epsgEntradaReal, "EPSG:4326", [x_origem, y_origem]);
+            let lonWGS84 = coordWGS84[0];
+            let latWGS84 = coordWGS84[1];
+
+            // 3. Conversão para o SRC de Saída Escolhido
+            let epsgSaidaAbreviado = srcSaida.split("_")[0];
+            let epsgSaidaReal = epsgSaidaAbreviado === "31982" ? "EPSG:31982" : `EPSG:${epsgSaidaAbreviado}`;
+            
+            let coordSaidaFinal = proj4(epsgEntradaReal, epsgSaidaReal, [x_origem, y_origem]);
+            
+            let latSaidaExibicao, lonSaidaExibicao;
+
+            if (srcSaida.includes("dms")) {
+                // Se a saída pedir DMS, pegamos o valor geográfico convertido e transformamos em string DMS
+                let coordGeograficaSaida = proj4(epsgEntradaReal, `EPSG:${epsgSaidaAbreviado}`, [x_origem, y_origem]);
+                lonSaidaExibicao = decimalParaDMS(coordGeograficaSaida[0], 'lon');
+                latSaidaExibicao = decimalParaDMS(coordGeograficaSaida[1], 'lat');
+            } else if (srcSaida === "31982") {
+                lonSaidaExibicao = coordSaidaFinal[0].toFixed(3); // X UTM
+                latSaidaExibicao = coordSaidaFinal[1].toFixed(3); // Y UTM
+            } else {
+                lonSaidaExibicao = coordSaidaFinal[0].toFixed(6); // Long decimal
+                latSaidaExibicao = coordSaidaFinal[1].toFixed(6); // Lat decimal
+            }
+
+            // 4. Análise Espacial (Point-in-Polygon) usando Turf.js
+            let municipio = "Não Encontrado";
+            let km = "N/A";
+            let conexoes = "N/A";
+
+            if (geojsonData) {
+                let pt = turf.point([lonWGS84, latWGS84]);
+                for (let i = 0; i < geojsonData.features.length; i++) {
+                    let feature = geojsonData.features[i];
+                    if (turf.booleanPointInPolygon(pt, feature)) {
+                        municipio = feature.properties.MUNICIPIO || feature.properties.municipio || "Identificado";
+                        km = feature.properties.km || feature.properties.KM || "Disponível";
+                        conexoes = feature.properties.conexões || feature.properties.conexoes || feature.properties.n_conexoes || "Disponível";
+                        break;
+                    }
+                }
+            } else {
+                municipio = "Aguardando arquivo GeoJSON...";
+            }
+
+            // Armazena dados para o arquivo CSV
+            dadosResultantesCSV.push({
+                Item: index + 1,
+                Lat_Origem: latRaw,
+                Lon_Origem: lonRaw,
+                Lat_Destino: latSaidaExibicao,
+                Lon_Destino: lonSaidaExibicao,
+                Municipio: municipio,
+                KM: km,
+                Conexoes: conexoes
+            });
+
+            htmlTabela += `<tr>
+                <td>${index + 1}</td>
+                <td>${latRaw}</td>
+                <td>${lonRaw}</td>
+                <td><strong>${latSaidaExibicao}</strong></td>
+                <td><strong>${lonSaidaExibicao}</strong></td>
+                <td>${municipio}</td>
+                <td>${km}</td>
+                <td>${conexoes}</td>
+            </tr>`;
+        });
+
+        htmlTabela += `</table>`;
+        divResultado.innerHTML = htmlTabela;
+        divResultado.style.display = "block";
+        btnDownload.style.display = "block";
+    }
+
+    function baixarCSV() {
+        if (dadosResultantesCSV.length === 0) return;
+
+        let csvContent = "\uFEFF"; // BOM para garantir acentuação correta no Excel brasileiro
+        csvContent += "Item;Lat_Origem;Lon_Origem;Lat_Destino;Lon_Destino;Municipio;KM;Conexoes\n";
+
+        dadosResultantesCSV.forEach(row => {
+            csvContent += `${row.Item};"${row.Lat_Origem}";"${row.Lon_Origem}";"${row.Lat_Destino}";"${row.Lon_Destino}";"${row.Municipio}";"${row.KM}";"${row.Conexoes}"\n`;
+        });
+
+        let blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        let url = URL.createObjectURL(blob);
+        let link = document.createElement("a");
+        link.setAttribute("href", url);
+        link.setAttribute("download", "coordenadas_convertidas.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+</script>
+
+</body>
+</html>
