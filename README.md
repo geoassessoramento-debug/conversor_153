@@ -1,0 +1,1 @@
+Conversor de coordenadas WGS 84 (EPSG:4326) em graus, minutos e segundos; WGS 84 (EPSG:4326) em graus decimais; SIRGAS 2000 (EPSG:4674) em graus, minutos e segundos; SIRGAS 2000 (EPSG:4674) em graus decimais; ou SIRGAS 2000 UTM 22 Sul (EPSG: 31982) da rodovia BR-153/PR
